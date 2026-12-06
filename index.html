@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LanDrop — High-Speed P2P Large File Transfer</title>
+  <link rel="stylesheet" href="style.css" />
+  <!-- PeerJS for WebRTC Signaling (Data goes 100% P2P over LAN/Hotspot) -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <!-- QRCode generator -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+</head>
+<body>
+  <div class="app-container">
+    <header class="header">
+      <div class="logo">
+        <span class="logo-icon">⚡</span>
+        <div>
+          <h1>LanDrop</h1>
+          <p class="subtitle">Direct P2P Streaming for Large Files (3–10+ GB)</p>
+        </div>
+      </div>
+      <div id="status-badge" class="badge badge-connecting">Initializing...</div>
+    </header>
+
+    <div id="browser-warning" class="alert alert-warning hidden">
+      <strong>Note:</strong> Direct-to-Disk streaming (for 2 GB+ files) requires <strong>Chrome, Edge, or Brave</strong> on PC. Other browsers may hit memory limits on huge files.
+    </div>
+
+    <!-- Connection Panel -->
+    <section id="connect-section" class="card">
+      <div class="connect-grid">
+        <div class="connect-box">
+          <h2>1. Receive on this Device (PC)</h2>
+          <p class="hint">Scan this QR code with your phone camera, or enter the Room Code on your phone.</p>
+          <div id="qrcode" class="qr-box"></div>
+          <div class="room-code-row">
+            <span>Room Code:</span>
+            <strong id="my-peer-id" class="code-pill">...</strong>
+            <button id="copy-link-btn" class="btn btn-small" title="Copy direct link">Copy Link</button>
+          </div>
+        </div>
+
+        <div class="divider">OR</div>
+
+        <div class="connect-box">
+          <h2>2. Connect from Phone / Sender</h2>
+          <p class="hint">Enter the PC's Room Code below to pair over your Wi-Fi / Hotspot.</p>
+          <div class="input-group">
+            <input type="text" id="remote-id-input" placeholder="e.g. LANDROP-4821" autocomplete="off" />
+            <button id="connect-btn" class="btn btn-primary">Connect</button>
+          </div>
+          <p id="connect-status" class="status-text"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Active Peer Session Panel -->
+    <section id="transfer-section" class="card hidden">
+      <div class="peer-header">
+        <div>
+          <span class="dot-online"></span>
+          Connected to: <strong id="connected-peer-label">Peer</strong>
+          <span id="connection-type" class="tag">P2P Direct</span>
+        </div>
+        <button id="disconnect-btn" class="btn btn-danger btn-small">Disconnect</button>
+      </div>
+
+      <!-- Send Files Area -->
+      <div id="drop-zone" class="drop-zone">
+        <input type="file" id="file-input" multiple hidden />
+        <div class="drop-content">
+          <div class="drop-icon">📁</div>
+          <h3>Select or Drop Large Files</h3>
+          <p>Supports 3–10+ GB files via 64 KB chunked streaming &amp; backpressure control</p>
+          <button id="select-files-btn" class="btn btn-primary">Choose Files</button>
+        </div>
+      </div>
+
+      <!-- Incoming Offer Prompt (Receiver side needs user gesture for showSaveFilePicker) -->
+      <div id="incoming-offers" class="offers-list"></div>
+
+      <!-- Active & Completed Transfers -->
+      <div id="transfers-list" class="transfers-list"></div>
+    </section>
+
+    <footer class="footer">
+      <p>Files transfer directly device-to-device over your local Wi-Fi / Hotspot. Nothing is uploaded to any server.</p>
+    </footer>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
