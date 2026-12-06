@@ -149,6 +149,10 @@ function initPeer() {
 function connectToPeer(targetId) {
   const cleanId = targetId.trim().toUpperCase();
   if (!cleanId) return;
+  if (!peer || !peer.open) {
+    connectStatus.textContent = "Not ready yet — wait for Ready badge.";
+    return;
+  }
   if (cleanId === peer.id) {
     connectStatus.textContent = "Cannot connect to your own Room Code. Enter the other device's code.";
     return;
@@ -158,11 +162,19 @@ function connectToPeer(targetId) {
     conn = null;
   }
   connectStatus.textContent = `1/3 Sending request to ${cleanId}...`;
-  const outgoingConn = peer.connect(cleanId, {
-    reliable: true,
-    serialization: "none"
-  });
-  setupConnection(outgoingConn, true);
+  try {
+    const outgoingConn = peer.connect(cleanId, {
+      reliable: true
+    });
+    if (!outgoingConn) {
+      connectStatus.textContent = "Error: peer.connect returned null.";
+      return;
+    }
+    setupConnection(outgoingConn, true);
+  } catch (err) {
+    console.error("connectToPeer failed:", err);
+    connectStatus.textContent = `Connect failed: ${err.message}`;
+  }
 }
 
 function setupConnection(connection, isInitiator = false) {
