@@ -10,8 +10,3 @@ A 100% static web app ready for **GitHub Pages** that transfers multi-gigabyte f
   2. Windowed ACKs every 8 MB ensure the sender pauses if disk writes fall more than 24 MB behind.
 - **Screen Wake Lock**: Keeps the phone screen awake during long transfers.
 
-## How to Host on GitHub Pages
-1. Create a new GitHub repository (e.g. `landrop`).
-2. Upload `index.html`, `style.css`, `app.js`, and `README.md`.
-3. Go to **Settings -> Pages -> Deploy from branch (`main` / `root`)**.
-4. Open the `https://<username>.github.io/landrop/` URL on your PC (Chrome/Edge), scan the QR code with your phone, and test with a 3–8 GB file!
