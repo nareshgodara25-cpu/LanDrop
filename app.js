@@ -149,18 +149,65 @@ function initPeer() {
 function connectToPeer(targetId) {
   const cleanId = targetId.trim().toUpperCase();
   if (!cleanId) return;
-  connectStatus.textContent = `Connecting to ${cleanId}...`;
+  if (cleanId === peer.id) {
+    connectStatus.textContent = "Cannot connect to your own Room Code. Enter the other device's code.";
+    return;
+  }
+  if (conn) {
+    try { conn.close(); } catch {}
+    conn = null;
+  }
+  connectStatus.textContent = `1/3 Sending request to ${cleanId}...`;
   const outgoingConn = peer.connect(cleanId, {
     reliable: true,
-    serialization: "raw"
+    serialization: "none"
   });
-  setupConnection(outgoingConn);
+  setupConnection(outgoingConn, true);
 }
 
-function setupConnection(connection) {
+function setupConnection(connection, isInitiator = false) {
+  // Handle simultaneous connect from both sides cleanly
+  if (conn && !conn.open && conn.peer === connection.peer && !isInitiator) {
+    if (peer.id < connection.peer) {
+      // Keep our outgoing connection, reject duplicate incoming
+      connection.close();
+      return;
+    } else {
+      // Accept incoming, close our outgoing
+      try { conn.close(); } catch {}
+    }
+  }
+
   conn = connection;
+  connectStatus.textContent = isInitiator
+    ? `2/3 Negotiating P2P with ${conn.peer}...`
+    : `Incoming connection from ${conn.peer}...`;
+
+  // Monitor underlying WebRTC ICE state for clear diagnostics
+  const attachIceMonitor = () => {
+    const pc = conn && conn.peerConnection;
+    if (!pc) return;
+    pc.addEventListener("iceconnectionstatechange", () => {
+      if (!conn || conn.open) return;
+      const state = pc.iceConnectionState;
+      connectStatus.textContent = `2/3 WebRTC ICE: ${state}...`;
+      if (state === "failed" || state === "disconnected") {
+        connectStatus.textContent = `P2P failed (${state}). Hotspot AP isolation or firewall may be blocking direct connection.`;
+      }
+    });
+  };
+  setTimeout(attachIceMonitor, 100);
+
+  // Timeout warning if stuck at connecting for > 15s
+  const connectTimer = setTimeout(() => {
+    if (conn === connection && !connection.open) {
+      const iceState = connection.peerConnection ? connection.peerConnection.iceConnectionState : "unknown";
+      connectStatus.textContent = `Still waiting (ICE: ${iceState}). Tip: Click Connect on ONLY ONE device (e.g. only on Phone), or check if Hotspot has AP Isolation enabled.`;
+    }
+  }, 15000);
 
   conn.on("open", () => {
+    clearTimeout(connectTimer);
     connectedPeerLabel.textContent = conn.peer;
     connectSection.classList.add("hidden");
     transferSection.classList.remove("hidden");
@@ -175,12 +222,14 @@ function setupConnection(connection) {
   conn.on("data", handleIncomingData);
 
   conn.on("close", () => {
+    clearTimeout(connectTimer);
     cleanupSession("Peer disconnected.");
   });
 
   conn.on("error", (err) => {
+    clearTimeout(connectTimer);
     console.error("Connection error:", err);
-    cleanupSession("Connection error occurred.");
+    cleanupSession(`Connection error: ${err.message || err.type || "unknown"}`);
   });
 }
 
