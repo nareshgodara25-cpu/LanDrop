@@ -23,6 +23,7 @@ const copyLinkBtn = document.getElementById("copy-link-btn");
 const remoteIdInput = document.getElementById("remote-id-input");
 const connectBtn = document.getElementById("connect-btn");
 const connectStatus = document.getElementById("connect-status");
+const hotspotFixBtn = document.getElementById("hotspot-fix-btn");
 const connectedPeerLabel = document.getElementById("connected-peer-label");
 const disconnectBtn = document.getElementById("disconnect-btn");
 const dropZone = document.getElementById("drop-zone");
@@ -37,6 +38,7 @@ let conn = null;
 let wakeLock = null;
 let sendQueue = [];
 let isSending = false;
+let activeSendItem = null;
 let currentSenderAckWaiter = null;
 
 // Active receiver state (1 file streamed at a time per connection)
@@ -93,9 +95,11 @@ function initPeer() {
   peer = new Peer(roomId, {
     debug: 1,
     config: {
+      iceCandidatePoolSize: 10,
       iceServers: [
         { urls: "stun:stun.l.google.com:19302" },
-        { urls: "stun:stun1.l.google.com:19302" }
+        { urls: "stun:stun1.l.google.com:19302" },
+        { urls: "stun:stun.cloudflare.com:3478" }
       ]
     }
   });
@@ -136,6 +140,12 @@ function initPeer() {
       return;
     }
     setupConnection(incomingConn);
+  });
+
+  peer.on("disconnected", () => {
+    statusBadge.textContent = "Reconnecting...";
+    statusBadge.className = "badge badge-connecting";
+    try { peer.reconnect(); } catch {}
   });
 
   peer.on("error", (err) => {
@@ -203,8 +213,8 @@ function setupConnection(connection, isInitiator = false) {
       if (!conn || conn.open) return;
       const state = pc.iceConnectionState;
       connectStatus.textContent = `2/3 WebRTC ICE: ${state}...`;
-      if (state === "failed" || state === "disconnected") {
-        connectStatus.textContent = `P2P failed (${state}). Hotspot AP isolation or firewall may be blocking direct connection.`;
+      if (state === "failed") {
+        connectStatus.textContent = `P2P failed (ICE: failed). Try "Unblock Hotspot Local IP" button above on both devices, or check Windows Firewall (Private network).`;
       }
     });
   };
@@ -268,8 +278,14 @@ function queueFiles(files) {
   if (!conn || !conn.open) return;
   for (const file of files) {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const ui = createTransferCard(id, file.name, file.size, "Sending");
-    sendQueue.push({ id, file, ui, cancelled: false });
+    const item = { id, file, ui: null, cancelled: false };
+    item.ui = createTransferCard(id, file.name, file.size, "Sending", () => {
+      item.cancelled = true;
+      item.ui.statusEl.textContent = "Cancelled";
+      item.ui.etaEl.textContent = "--";
+      sendControl({ type: "FILE_CANCEL", id });
+    });
+    sendQueue.push(item);
   }
   if (!isSending) {
     processSendQueue();
@@ -284,7 +300,9 @@ async function processSendQueue() {
   while (sendQueue.length > 0 && conn && conn.open) {
     const item = sendQueue.shift();
     if (item.cancelled) continue;
+    activeSendItem = item;
     await sendSingleFile(item);
+    activeSendItem = null;
   }
 
   isSending = false;
@@ -408,6 +426,7 @@ async function sendSingleFile(item) {
 
   if (!item.cancelled && conn && conn.open) {
     sendControl({ type: "FILE_END", id });
+    ui.cancelBtn.style.display = "none";
     ui.barEl.style.width = "100%";
     ui.barEl.classList.add("done");
     const elapsed = (performance.now() - startTime) / 1000;
@@ -443,6 +462,8 @@ async function handleIncomingData(data) {
       }
     } else if (msg.type === "FILE_END") {
       await finalizeIncomingFile(msg.id);
+    } else if (msg.type === "FILE_CANCEL") {
+      handleRemoteCancel(msg.id);
     }
     return;
   }
@@ -502,7 +523,10 @@ function showIncomingOffer(offer) {
 
     card.remove();
     await requestWakeLock();
-    const ui = createTransferCard(offer.id, offer.name, offer.size, "Receiving");
+    const ui = createTransferCard(offer.id, offer.name, offer.size, "Receiving", () => {
+      sendControl({ type: "FILE_CANCEL", id: offer.id });
+      handleRemoteCancel(offer.id);
+    });
     ui.statusEl.textContent = writable ? "Streaming directly to disk..." : "Buffering in memory (fallback)...";
 
     rxState = {
@@ -546,6 +570,7 @@ async function finalizeIncomingFile(id) {
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
 
+  state.ui.cancelBtn.style.display = "none";
   state.ui.barEl.style.width = "100%";
   state.ui.barEl.classList.add("done");
   const elapsed = (performance.now() - state.startTime) / 1000;
@@ -561,13 +586,43 @@ async function finalizeIncomingFile(id) {
 // UI HELPERS & EVENT LISTENERS
 // ==========================================
 
-function createTransferCard(id, name, size, direction) {
+function handleRemoteCancel(id) {
+  if (activeSendItem && activeSendItem.id === id) {
+    activeSendItem.cancelled = true;
+    activeSendItem.ui.statusEl.textContent = "Cancelled";
+    activeSendItem.ui.etaEl.textContent = "--";
+    activeSendItem.ui.cancelBtn.style.display = "none";
+  }
+  for (const item of sendQueue) {
+    if (item.id === id) {
+      item.cancelled = true;
+      item.ui.statusEl.textContent = "Cancelled";
+      item.ui.cancelBtn.style.display = "none";
+    }
+  }
+  if (rxState && rxState.id === id) {
+    const state = rxState;
+    rxState = null;
+    if (state.writable) {
+      state.writable.abort().catch(() => {});
+    }
+    state.ui.statusEl.textContent = "Cancelled";
+    state.ui.etaEl.textContent = "--";
+    state.ui.cancelBtn.style.display = "none";
+    releaseWakeLock();
+  }
+}
+
+function createTransferCard(id, name, size, direction, onCancel) {
   const card = document.createElement("div");
   card.className = "transfer-card";
   card.innerHTML = `
     <div class="transfer-top">
       <span class="file-name">${direction === "Sending" ? "⬆️" : "⬇️"} ${escapeHtml(name)}</span>
-      <span class="file-meta">${formatBytes(size)}</span>
+      <div style="display:flex; align-items:center; gap:0.5rem;">
+        <span class="file-meta">${formatBytes(size)}</span>
+        <button class="btn btn-danger btn-small cancel-btn">Cancel</button>
+      </div>
     </div>
     <div class="progress-bar-bg">
       <div class="progress-bar-fill"></div>
@@ -578,13 +633,20 @@ function createTransferCard(id, name, size, direction) {
       <span class="eta-msg">ETA: --</span>
     </div>
   `;
+  const cancelBtn = card.querySelector(".cancel-btn");
+  cancelBtn.onclick = () => {
+    cancelBtn.disabled = true;
+    cancelBtn.textContent = "Cancelled";
+    if (onCancel) onCancel();
+  };
   transfersListEl.prepend(card);
   return {
     card,
     barEl: card.querySelector(".progress-bar-fill"),
     statusEl: card.querySelector(".status-msg"),
     speedEl: card.querySelector(".speed-msg"),
-    etaEl: card.querySelector(".eta-msg")
+    etaEl: card.querySelector(".eta-msg"),
+    cancelBtn
   };
 }
 
@@ -607,6 +669,20 @@ function escapeHtml(str) {
 }
 
 // UI Events
+if (hotspotFixBtn) {
+  hotspotFixBtn.onclick = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((t) => t.stop());
+      hotspotFixBtn.textContent = "Local IP Exposed (Ready)";
+      hotspotFixBtn.disabled = true;
+      connectStatus.textContent = "Local IP unblocked for Hotspot P2P. Now click Connect.";
+    } catch (err) {
+      connectStatus.textContent = `Could not expose local IP: ${err.message}`;
+    }
+  };
+}
+
 connectBtn.onclick = () => connectToPeer(remoteIdInput.value);
 remoteIdInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter") connectToPeer(remoteIdInput.value);
