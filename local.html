@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LanDrop Hotspot — Direct 3–10+ GB File Transfer</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+</head>
+<body>
+  <div class="app-container">
+    <header class="header">
+      <div class="logo">
+        <span class="logo-icon">⚡</span>
+        <div>
+          <h1>LanDrop Hotspot</h1>
+          <p class="subtitle">Direct HTTP Chunked Streaming (No WebRTC / No Internet Needed)</p>
+        </div>
+      </div>
+      <div class="badge badge-ready">Server Online</div>
+    </header>
+
+    <section id="qr-card" class="card">
+      <div class="connect-grid" style="grid-template-columns: auto 1fr; align-items: center;">
+        <div id="qrcode" class="qr-box" style="margin-bottom: 0;"></div>
+        <div>
+          <h2 style="font-size: 1.15rem; margin-bottom: 0.4rem;">Scan with your Phone Camera</h2>
+          <p class="hint" style="margin-bottom: 0.75rem;">
+            Make sure your PC is on your Phone's Hotspot (or same Wi-Fi). Open this URL on your phone browser:
+          </p>
+          <div class="room-code-row">
+            <strong id="phone-url" class="code-pill">Loading...</strong>
+            <button id="copy-url-btn" class="btn btn-small">Copy URL</button>
+          </div>
+          <p class="hint" style="margin-top: 0.75rem; margin-bottom: 0;">
+            Saving files to: <code id="save-dir">Received/</code>
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div id="drop-zone" class="drop-zone">
+        <input type="file" id="file-input" multiple hidden />
+        <div class="drop-content">
+          <div class="drop-icon">📁</div>
+          <h3>Send Large Files (3–10+ GB)</h3>
+          <p>Streams in 4 MB chunks directly to PC disk with auto-resume</p>
+          <button id="select-files-btn" class="btn btn-primary">Choose Files</button>
+        </div>
+      </div>
+
+      <div id="transfers-list" class="transfers-list"></div>
+      <div id="live-rx-list" class="transfers-list" style="margin-top: 0.75rem;"></div>
+    </section>
+
+    <section class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.75rem;">
+        <h2 style="font-size: 1.05rem;">Files Saved on PC</h2>
+        <button id="refresh-files-btn" class="btn btn-small">Refresh</button>
+      </div>
+      <div id="saved-files-list" class="transfers-list">
+        <p class="hint">No files received yet.</p>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const CHUNK_SIZE = 4 * 1024 * 1024; // 4 MB HTTP chunks (fast & low RAM)
+    const MAX_RETRIES = 5;
+
+    const phoneUrlEl = document.getElementById("phone-url");
+    const copyUrlBtn = document.getElementById("copy-url-btn");
+    const saveDirEl = document.getElementById("save-dir");
+    const qrcodeEl = document.getElementById("qrcode");
+    const qrCard = document.getElementById("qr-card");
+    const dropZone = document.getElementById("drop-zone");
+    const fileInput = document.getElementById("file-input");
+    const selectFilesBtn = document.getElementById("select-files-btn");
+    const transfersList = document.getElementById("transfers-list");
+    const liveRxList = document.getElementById("live-rx-list");
+    const savedFilesList = document.getElementById("saved-files-list");
+    const refreshFilesBtn = document.getElementById("refresh-files-btn");
+
+    let wakeLock = null;
+    let queue = [];
+    let uploading = false;
+
+    function formatBytes(bytes) {
+      if (bytes === 0) return "0 B";
+      const k = 1024;
+      const sizes = ["B", "KB", "MB", "GB", "TB"];
+      const i = Math.floor(Math.log(bytes) / Math.log(k));
+      return `${(bytes / Math.pow(k, i)).toFixed(i >= 2 ? 2 : 0)} ${sizes[i]}`;
+    }
+
+    function formatTime(seconds) {
+      if (!isFinite(seconds) || seconds < 0) return "--";
+      if (seconds < 60) return `${Math.ceil(seconds)}s`;
+      const m = Math.floor(seconds / 60);
+      const s = Math.ceil(seconds % 60);
+      return `${m}m ${s}s`;
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/[&<>"']/g, (c) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+    }
+
+    async function requestWakeLock() {
+      if ("wakeLock" in navigator && !wakeLock) {
+        try {
+          wakeLock = await navigator.wakeLock.request("screen");
+          wakeLock.addEventListener("release", () => { wakeLock = null; });
+        } catch {}
+      }
+    }
+
+    function releaseWakeLock() {
+      if (wakeLock) {
+        wakeLock.release().catch(() => {});
+        wakeLock = null;
+      }
+    }
+
+    async function loadInfo() {
+      try {
+        const res = await fetch("/info");
+        const data = await res.json();
+        phoneUrlEl.textContent = data.url;
+        saveDirEl.textContent = data.saveDir;
+
+        // Show QR only on PC (localhost) or if QRCode lib loaded
+        if (typeof QRCode !== "undefined") {
+          qrcodeEl.innerHTML = "";
+          new QRCode(qrcodeEl, {
+            text: data.url,
+            width: 140,
+            height: 140,
+            colorDark: "#0f172a",
+            colorLight: "#ffffff"
+          });
+        }
+
+        copyUrlBtn.onclick = () => {
+          navigator.clipboard.writeText(data.url);
+          copyUrlBtn.textContent = "Copied!";
+          setTimeout(() => (copyUrlBtn.textContent = "Copy URL"), 1500);
+        };
+
+        renderSavedFiles(data.files || []);
+      } catch (err) {
+        console.error("Failed to load server info:", err);
+      }
+    }
+
+    function renderSavedFiles(files) {
+      if (files.length === 0) {
+        savedFilesList.innerHTML = `<p class="hint">No files received yet.</p>`;
+        return;
+      }
+      savedFilesList.innerHTML = files.map(f => `
+        <div class="transfer-card" style="display:flex; justify-content:space-between; align-items:center;">
+          <span class="file-name">${escapeHtml(f.name)}</span>
+          <span class="file-meta">${formatBytes(f.size)}</span>
+        </div>
+      `).join("");
+    }
+
+    function createTransferCard(item) {
+      const { file } = item;
+      const card = document.createElement("div");
+      card.className = "transfer-card";
+      card.innerHTML = `
+        <div class="transfer-top">
+          <span class="file-name">⬆️ ${escapeHtml(file.name)}</span>
+          <div style="display:flex; align-items:center; gap:0.5rem;">
+            <span class="file-meta">${formatBytes(file.size)}</span>
+            <button class="btn btn-danger btn-small cancel-btn">Cancel</button>
+          </div>
+        </div>
+        <div class="progress-bar-bg">
+          <div class="progress-bar-fill"></div>
+        </div>
+        <div class="transfer-stats">
+          <span class="status-msg">Queued...</span>
+          <span class="speed-msg">0 MB/s</span>
+          <span class="eta-msg">ETA: --</span>
+        </div>
+      `;
+      transfersList.prepend(card);
+      const cancelBtn = card.querySelector(".cancel-btn");
+      const statusEl = card.querySelector(".status-msg");
+      const etaEl = card.querySelector(".eta-msg");
+
+      cancelBtn.onclick = async () => {
+        item.cancelled = true;
+        cancelBtn.disabled = true;
+        cancelBtn.textContent = "Cancelled";
+        if (item.abortController) {
+          item.abortController.abort();
+        }
+        statusEl.textContent = "Cancelled";
+        etaEl.textContent = "--";
+        try {
+          await fetch(`/cancel?name=${encodeURIComponent(file.name)}&id=${encodeURIComponent(item.id)}`, { method: "POST" });
+        } catch {}
+      };
+
+      return {
+        barEl: card.querySelector(".progress-bar-fill"),
+        statusEl,
+        speedEl: card.querySelector(".speed-msg"),
+        etaEl,
+        cancelBtn
+      };
+    }
+
+    function enqueueFiles(files) {
+      for (const file of files) {
+        const item = {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          file,
+          cancelled: false,
+          abortController: null,
+          ui: null
+        };
+        item.ui = createTransferCard(item);
+        queue.push(item);
+      }
+      if (!uploading) processQueue();
+    }
+
+    async function processQueue() {
+      if (uploading || queue.length === 0) return;
+      uploading = true;
+      await requestWakeLock();
+
+      while (queue.length > 0) {
+        const item = queue.shift();
+        if (item.cancelled) continue;
+        await uploadFile(item);
+        await loadInfo();
+      }
+
+      uploading = false;
+      releaseWakeLock();
+    }
+
+    async function uploadFile(item) {
+      const { file, ui } = item;
+      let offset = 0;
+
+      // Check if partial upload exists to resume
+      try {
+        const stRes = await fetch(`/upload-status?name=${encodeURIComponent(file.name)}`);
+        const st = await stRes.json();
+        if (!st.done && st.received > 0 && st.received < file.size) {
+          offset = st.received;
+          ui.statusEl.textContent = `Resuming from ${formatBytes(offset)}...`;
+        }
+      } catch {}
+
+      const startOffset = offset;
+      const startTime = performance.now();
+
+      while (offset < file.size && !item.cancelled) {
+        const end = Math.min(offset + CHUNK_SIZE, file.size);
+        const chunk = file.slice(offset, end);
+
+        let sent = false;
+        let lastErr = null;
+        for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+          if (item.cancelled) break;
+          item.abortController = new AbortController();
+          try {
+            const url = `/upload?name=${encodeURIComponent(file.name)}&offset=${offset}&total=${file.size}&id=${encodeURIComponent(item.id)}`;
+            const res = await fetch(url, {
+              method: "POST",
+              body: chunk,
+              headers: { "Content-Type": "application/octet-stream" },
+              signal: item.abortController.signal
+            });
+            if (res.status === 409) {
+              // Cancelled from PC side
+              item.cancelled = true;
+              ui.cancelBtn.disabled = true;
+              ui.cancelBtn.textContent = "Cancelled";
+              ui.statusEl.textContent = "Cancelled from PC";
+              ui.etaEl.textContent = "--";
+              return;
+            }
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            sent = true;
+            break;
+          } catch (err) {
+            if (item.cancelled || err.name === "AbortError") return;
+            lastErr = err;
+            ui.statusEl.textContent = `Retrying (${attempt}/${MAX_RETRIES})...`;
+            await new Promise(r => setTimeout(r, 1000 * attempt));
+          }
+        }
+
+        if (item.cancelled) return;
+        if (!sent) {
+          ui.statusEl.textContent = `Failed: ${lastErr ? lastErr.message : "Network error"}`;
+          return;
+        }
+
+        offset = end;
+        const pct = (offset / file.size) * 100;
+        const elapsed = (performance.now() - startTime) / 1000;
+        const sessionBytes = offset - startOffset;
+        const bps = elapsed > 0.2 ? sessionBytes / elapsed : 0;
+        const eta = bps > 0 ? (file.size - offset) / bps : 0;
+
+        ui.barEl.style.width = `${pct.toFixed(1)}%`;
+        ui.statusEl.textContent = `${pct.toFixed(1)}% (${formatBytes(offset)} / ${formatBytes(file.size)})`;
+        ui.speedEl.textContent = `${formatBytes(bps)}/s`;
+        ui.etaEl.textContent = `ETA: ${formatTime(eta)}`;
+      }
+
+      if (item.cancelled) return;
+      ui.cancelBtn.style.display = "none";
+      ui.barEl.style.width = "100%";
+      ui.barEl.classList.add("done");
+      const totalElapsed = (performance.now() - startTime) / 1000;
+      const avgSpeed = formatBytes((file.size - startOffset) / Math.max(totalElapsed, 0.1));
+      ui.statusEl.textContent = `Saved to PC (${avgSpeed}/s avg)`;
+      ui.etaEl.textContent = "Done";
+    }
+
+    selectFilesBtn.onclick = () => fileInput.click();
+    fileInput.onchange = (e) => {
+      if (e.target.files.length > 0) {
+        enqueueFiles(e.target.files);
+        fileInput.value = "";
+      }
+    };
+
+    dropZone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropZone.classList.add("dragover");
+    });
+    dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
+    dropZone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropZone.classList.remove("dragover");
+      if (e.dataTransfer.files.length > 0) enqueueFiles(e.dataTransfer.files);
+    });
+
+    refreshFilesBtn.onclick = loadInfo;
+    loadInfo();
+
+    async function cancelFromViewer(name, id) {
+      try {
+        await fetch(`/cancel?name=${encodeURIComponent(name)}&id=${encodeURIComponent(id || "")}`, { method: "POST" });
+        pollProgress();
+      } catch {}
+    }
+
+    // Poll live incoming transfer progress so BOTH PC and Phone see live progress, speed, and ETA
+    async function pollProgress() {
+      try {
+        const res = await fetch("/progress");
+        const data = await res.json();
+        renderSavedFiles(data.files || []);
+
+        const transfers = data.transfers || [];
+        if (uploading || transfers.length === 0) {
+          liveRxList.innerHTML = "";
+          return;
+        }
+
+        liveRxList.innerHTML = transfers.map(t => {
+          const pct = t.total > 0 ? Math.min(100, (t.received / t.total) * 100) : 0;
+          const isDone = t.status === "completed";
+          const isCancelled = t.status === "cancelled";
+          const statusLabel = isDone
+            ? "Saved to PC"
+            : isCancelled
+              ? "Cancelled"
+              : `${pct.toFixed(1)}% (${formatBytes(t.received)} / ${formatBytes(t.total)})`;
+          return `
+            <div class="transfer-card">
+              <div class="transfer-top">
+                <span class="file-name">⬇️ ${escapeHtml(t.name)}</span>
+                <div style="display:flex; align-items:center; gap:0.5rem;">
+                  <span class="file-meta">${formatBytes(t.total)}</span>
+                  ${(!isDone && !isCancelled) ? `<button class="btn btn-danger btn-small" onclick="cancelFromViewer('${escapeHtml(t.name).replace(/'/g, "\\'")}', '${escapeHtml(t.id || "")}')">Cancel</button>` : ""}
+                </div>
+              </div>
+              <div class="progress-bar-bg">
+                <div class="progress-bar-fill ${isDone ? "done" : ""}" style="width: ${pct.toFixed(1)}%;"></div>
+              </div>
+              <div class="transfer-stats">
+                <span>${statusLabel}</span>
+                <span>${isCancelled ? "--" : `${formatBytes(t.speedBps || 0)}/s`}</span>
+                <span>${isDone ? "Done" : isCancelled ? "--" : `ETA: ${formatTime(t.etaSeconds)}`}</span>
+              </div>
+            </div>
+          `;
+        }).join("");
+      } catch {}
+    }
+
+    setInterval(pollProgress, 500);
+  </script>
+</body>
+</html>
