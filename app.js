@@ -5,12 +5,13 @@
 // 3. 64 KB SCTP-safe chunks + 4 MB read batches + WebRTC bufferedAmount backpressure + 8 MB windowed ACKs
 // 4. Screen WakeLock API to prevent mobile browsers from sleeping during multi-GB transfers
 
-const CHUNK_SIZE = 64 * 1024;            // 64 KB per WebRTC message (SCTP safe across all browsers)
-const READ_BATCH_SIZE = 4 * 1024 * 1024; // 4 MB disk read batch on sender
-const MAX_BUFFERED_AMOUNT = 4 * 1024 * 1024; // 4 MB WebRTC send buffer cap
-const BUFFER_LOW_THRESHOLD = 512 * 1024; // 512 KB low-water mark
-const ACK_INTERVAL_BYTES = 8 * 1024 * 1024; // Receiver ACKs every 8 MB written to disk
-const MAX_UNACKED_BYTES = 24 * 1024 * 1024; // Pause sender if receiver disk is >24 MB behind
+const CHUNK_SIZE = 256 * 1024;           // 256 KB per WebRTC message (fast on modern Chrome/Android)
+const READ_BATCH_SIZE = 16 * 1024 * 1024; // 16 MB disk read batch on sender
+const MAX_BUFFERED_AMOUNT = 12 * 1024 * 1024; // 12 MB WebRTC send buffer cap
+const BUFFER_LOW_THRESHOLD = 4 * 1024 * 1024; // 4 MB low-water mark (keeps pipe full)
+const ACK_INTERVAL_BYTES = 16 * 1024 * 1024; // Receiver ACKs every 16 MB written to disk
+const MAX_UNACKED_BYTES = 48 * 1024 * 1024; // Pause sender if receiver disk is >48 MB behind
+const WRITE_BATCH_BYTES = 4 * 1024 * 1024;  // Batch 4 MB per FileSystemWritableFileStream write
 
 // DOM Elements
 const statusBadge = document.getElementById("status-badge");
@@ -474,7 +475,11 @@ async function handleIncomingData(data) {
     rxState.writeQueue = rxState.writeQueue.then(async () => {
       if (!rxState) return;
       if (rxState.writable) {
-        await rxState.writable.write(buffer);
+        rxState.writeBatch.push(buffer);
+        rxState.writeBatchBytes += buffer.byteLength;
+        if (rxState.writeBatchBytes >= WRITE_BATCH_BYTES) {
+          await flushWriteBatch(rxState);
+        }
       } else {
         rxState.memoryChunks.push(buffer);
       }
@@ -486,11 +491,19 @@ async function handleIncomingData(data) {
         sendControl({ type: "ACK", id: rxState.id, bytesReceived: rxState.bytesReceived });
       }
 
-      if (rxState.bytesReceived % (1024 * 1024) < CHUNK_SIZE || rxState.bytesReceived >= rxState.size) {
+      if (rxState.bytesReceived % (2 * 1024 * 1024) < CHUNK_SIZE || rxState.bytesReceived >= rxState.size) {
         updateTransferUI(rxState.ui, rxState.bytesReceived, rxState.size, rxState.startTime);
       }
     });
   }
+}
+
+async function flushWriteBatch(state) {
+  if (!state.writable || state.writeBatch.length === 0) return;
+  const blob = new Blob(state.writeBatch);
+  state.writeBatch = [];
+  state.writeBatchBytes = 0;
+  await state.writable.write(blob);
 }
 
 function showIncomingOffer(offer) {
@@ -534,6 +547,8 @@ function showIncomingOffer(offer) {
       name: offer.name,
       size: offer.size,
       writable,
+      writeBatch: [],
+      writeBatchBytes: 0,
       memoryChunks: writable ? null : [],
       bytesReceived: 0,
       bytesSinceAck: 0,
@@ -559,6 +574,7 @@ async function finalizeIncomingFile(id) {
   await state.writeQueue;
 
   if (state.writable) {
+    await flushWriteBatch(state);
     await state.writable.close();
   } else if (state.memoryChunks) {
     const blob = new Blob(state.memoryChunks);
