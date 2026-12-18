@@ -55,28 +55,19 @@ Best when **your Phone is the Hotspot** (zero internet data used, 100% local spe
 
 ---
 
-## ⚠️ Common Beginner Mistakes (Read Before Deploying!)
+## 🔧 Troubleshooting & FAQ
 
-1. **GitHub Pages Error: `No such file or directory - /github/workspace/docs`**
-   - **Mistake:** Selecting `/docs` in GitHub Pages settings when your files are in the main (root) folder.
-   - **Fix:** Go to **Settings → Pages** and change `/docs` to **`/ (root)`**.
+1. **GitHub Pages Build Error: `No such file or directory - /github/workspace/docs`**
+   - Ensure **Settings → Pages → Build and deployment → Branch** is set to **`/ (root)`** instead of `/docs`.
 
-2. **Opening `index.html` by double-clicking (`file://...`)**
-   - **Mistake:** Opening `index.html` directly from your folder (`file:///D:/LanDrop/index.html`).
-   - **Fix:** Direct-to-disk saving (`showSaveFilePicker`) and `WakeLock` only work on **`https://`** (GitHub Pages) or `http://localhost`.
+2. **`Save to Disk` (`showSaveFilePicker`) or `WakeLock` not working locally**
+   - Modern browser security restricts File System Access and WakeLock APIs to **`https://`** (e.g., GitHub Pages) or `http://localhost`. Do not open `index.html` directly via `file://`.
 
-3. **Clicking "Connect" on BOTH Phone and PC at the same time**
-   - **Mistake:** Entering each other's Room Codes on both devices simultaneously.
-   - **Fix:** Click **Connect on ONLY ONE device** (e.g., scan PC's QR from Phone, or enter PC's code on Phone).
+3. **Connection stuck at `Connecting...` in Web Mode**
+   - Initiate the connection from **only one device** (scan the PC's QR code from your Phone, or enter the PC's Room Code on your Phone).
 
-4. **Uploading the `Received/` folder to GitHub**
-   - **Mistake:** Dragging the entire `LanDrop` folder onto GitHub after testing, which leaks your received files.
-   - **Fix:** Never upload `Received/` (it is listed in `.gitignore`).
+4. **Windows Firewall blocks Hotspot Mode (`server.py`)**
+   - When starting `start_landrop.bat` for the first time, allow access on both **Private** and **Public** networks in the Windows Defender Firewall prompt so your Phone can reach port `8080`.
 
-5. **Windows Firewall blocking Phone in Hotspot Mode**
-   - **Mistake:** Clicking "Cancel" on the Windows Security Firewall popup when starting `server.py`.
-   - **Fix:** Tick both **Private** and **Public** networks and click **Allow access** so your Phone can reach port `8080`.
-
-6. **Testing Pure WebRTC (`index.html`) on Phone's own Hotspot without TURN**
-   - **Reality:** Android/iOS Hotspots isolate the phone's own gateway IP (`192.168.43.1`) from direct browser-to-browser WebRTC.
-   - **Fix:** Use **Mode B (`start_landrop.bat`)** for Phone Hotspot transfers, or add a **TURN relay server** in `app.js` when deploying with your own domain.
+5. **Pure WebRTC (`index.html`) fails when PC is on the Phone's own Hotspot**
+   - Android/iOS Hotspots isolate the phone's gateway interface (`192.168.43.1`) from direct browser-to-browser WebRTC. Use **Hotspot Mode (`start_landrop.bat`)** for zero-data local hotspot transfers, or configure a **TURN relay server** in `app.js` for custom domain deployments.
