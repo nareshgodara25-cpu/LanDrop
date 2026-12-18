@@ -46,15 +46,6 @@ Best when **your Phone is the Hotspot** (zero internet data used, 100% local spe
 
 ---
 
-## 🌐 How to Deploy on GitHub Pages (Step-by-Step)
-1. Create a new GitHub repository (e.g. `landrop`).
-2. Upload the required files (see list below).
-3. Go to **Repository Settings → Pages**.
-4. Under **Build and deployment → Branch**, select **`main`** and folder **`/ (root)`**, then click **Save**.
-5. Wait 1–2 minutes for your live URL: `https://<your-username>.github.io/landrop/`.
-
----
-
 ## 🔧 Troubleshooting & FAQ
 
 1. **GitHub Pages Build Error: `No such file or directory - /github/workspace/docs`**
