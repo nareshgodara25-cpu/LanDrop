@@ -48,8 +48,6 @@ Best when **your Phone is the Hotspot** (zero internet data used, 100% local spe
 
 ## 🔧 Troubleshooting & FAQ
 
-1. **GitHub Pages Build Error: `No such file or directory - /github/workspace/docs`**
-   - Ensure **Settings → Pages → Build and deployment → Branch** is set to **`/ (root)`** instead of `/docs`.
 
 2. **`Save to Disk` (`showSaveFilePicker`) or `WakeLock` not working locally**
    - Modern browser security restricts File System Access and WakeLock APIs to **`https://`** (e.g., GitHub Pages) or `http://localhost`. Do not open `index.html` directly via `file://`.
